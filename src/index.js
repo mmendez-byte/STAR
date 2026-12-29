@@ -165,7 +165,7 @@ async function adminRoute(request, env, url, admin) {
   const clave = url.searchParams.get("clave");
   if (url.pathname === "/admin" && clave) {
     if (!(await adminTokenMatches(clave, env))) return notFound();
-    const cookie = `${ADMIN_COOKIE}=${await adminToken(env)}; Path=/; Max-Age=${ADMIN_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`;
+    const cookie = `${ADMIN_COOKIE}=${await createToken("admin", ADMIN_DAYS, env.CLAVE_DE_ADMINISTRACION, env)}; Path=/; Max-Age=${ADMIN_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`;
     return redirect(url, "/admin", cookie);
   }
   if (!admin) return notFound();
@@ -180,20 +180,11 @@ async function adminRoute(request, env, url, admin) {
 }
 
 async function adminTokenMatches(clave, env) {
-  if (!env.ADMIN_TOKEN_HASH) return false;
-  return timingSafeEqual(await sha256(clave), env.ADMIN_TOKEN_HASH.toLowerCase());
-}
-
-async function adminToken(env) {
-  return sha256(`star-admin:v1:${env.ADMIN_TOKEN_HASH}`);
+  return Boolean(env.CLAVE_DE_ADMINISTRACION) && sameText(clave, env.CLAVE_DE_ADMINISTRACION);
 }
 
 async function isAdmin(request, env) {
-  if (!env.ADMIN_TOKEN_HASH) return false;
-  const cookies = request.headers.get("Cookie") || "";
-  const match = cookies.match(new RegExp(`(?:^|;\\s*)${ADMIN_COOKIE}=([a-f0-9]{64})`));
-  if (!match) return false;
-  return timingSafeEqual(match[1], await adminToken(env));
+  return validToken(readCookie(request, ADMIN_COOKIE), "admin", env.CLAVE_DE_ADMINISTRACION, env);
 }
 
 function notFound() {
@@ -226,27 +217,56 @@ async function login(request, env, url) {
     return redirect(url, `/login?${query}`);
   }
 
-  const token = await sessionToken(env);
+  const token = await createToken("sesion", SESSION_DAYS, env.CLAVE_PARA_ENTRAR, env);
   const cookie = `${COOKIE}=${token}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`;
   return redirect(url, next, cookie);
 }
 
 async function passwordMatches(password, env) {
-  if (!env.PASSWORD_HASH) throw new Error("Falta PASSWORD_HASH en la configuración del Worker");
-  const candidate = await sha256(password);
-  return timingSafeEqual(candidate, env.PASSWORD_HASH.toLowerCase());
-}
-
-// La sesión depende del hash vigente: si se cambia la contraseña, todas las sesiones caen.
-async function sessionToken(env) {
-  return sha256(`star-session:v1:${env.PASSWORD_HASH}`);
+  return Boolean(env.CLAVE_PARA_ENTRAR) && sameText(password, env.CLAVE_PARA_ENTRAR);
 }
 
 async function isAuthenticated(request, env) {
-  const cookies = request.headers.get("Cookie") || "";
-  const match = cookies.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([a-f0-9]{64})`));
-  if (!match) return false;
-  return timingSafeEqual(match[1], await sessionToken(env));
+  return validToken(readCookie(request, COOKIE), "sesion", env.CLAVE_PARA_ENTRAR, env);
+}
+
+// ── Sesiones firmadas ──────────────────────────────────────
+// Los tres valores son secretos del Worker en Cloudflare: nunca van en el repo.
+//   FIRMA_DE_SESION          firma las cookies (valor al azar)
+//   CLAVE_PARA_ENTRAR        contraseña de los testers
+//   CLAVE_DE_ADMINISTRACION  clave del link /admin?clave=…
+// La cookie es "<vencimiento>.<firma>". La clave vigente entra en la firma: al
+// cambiarla caen las sesiones abiertas. Si falta un secreto, nadie entra.
+async function sign(kind, expires, clave, env) {
+  if (!env.FIRMA_DE_SESION || !clave) return null;
+  const key = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(env.FIRMA_DE_SESION), { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+  );
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`star:v2:${kind}:${expires}:${await sha256(clave)}`));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function createToken(kind, days, clave, env) {
+  const expires = Date.now() + days * 86400 * 1000;
+  const signature = await sign(kind, expires, clave, env);
+  if (!signature) throw new Error("Faltan los secretos de acceso en Cloudflare");
+  return `${expires}.${signature}`;
+}
+
+async function validToken(token, kind, clave, env) {
+  const match = /^(\d{13})\.([a-f0-9]{64})$/.exec(token || "");
+  if (!match || Number(match[1]) < Date.now()) return false;
+  const expected = await sign(kind, match[1], clave, env);
+  return Boolean(expected) && timingSafeEqual(match[2], expected);
+}
+
+function readCookie(request, name) {
+  const match = (request.headers.get("Cookie") || "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+  return match ? match[1] : "";
+}
+
+async function sameText(a, b) {
+  return timingSafeEqual(await sha256(a), await sha256(b));
 }
 
 function safeNext(next) {

@@ -56,7 +56,7 @@ Separada de la interfaz de testers: no hay ningún enlace ni acción de admin en
 - `/admin`, pestaña **Comentarios de testers**: todos los comentarios en una tabla, filtro abiertos / resueltos / todos, marcar resuelto o reabrir, borrar y **descargar CSV**.
 - `/admin#notas`, pestaña **Notas de reuniones**: selector de fecha (con flechas y "Hoy"), título y notas libres por día, guardado automático y lista de las reuniones anotadas. Tabla `notas` en D1, una nota por fecha.
 - "Salir del modo admin" borra la cookie de admin.
-- El repo solo guarda el hash de la clave (`ADMIN_TOKEN_HASH` en `wrangler.jsonc`). Para cambiarla: `npm run hash -- "NuevaClave"`, pegar el resultado (también en `previews.vars`) y desplegar; el link anterior deja de funcionar.
+- La clave es un secreto del Worker en Cloudflare (`CLAVE_DE_ADMINISTRACION`). Al cambiarla, el link anterior y las sesiones de admin abiertas dejan de funcionar.
 
 API: `GET /api/comentarios[?escenario=R1]` y `POST /api/comentarios` con la sesión de testers; `PATCH` y `DELETE /api/comentarios/:id` y todo `/api/notas` solo en modo admin.
 
@@ -89,7 +89,6 @@ design/                  export original del board (Claude Design)
 scripts/
   extract_board.py       desempaqueta el export: assets, tokens y board
   thumbs.mjs             miniaturas del hub (Playwright)
-  hash-password.mjs      hash de la contraseña de acceso
 wrangler.jsonc           configuración de Cloudflare (producción y previews)
 wrangler.preview-migrations.jsonc  solo para migrar la base D1 de las previews
 ```
@@ -111,13 +110,15 @@ Si llega una nueva versión del board de diseño: `cp …/Seguimiento_de_visita_
 
 ## Contraseña
 
-`wrangler.jsonc` guarda solo el hash SHA-256 (`PASSWORD_HASH`). Para cambiarla:
+Las claves viven como secretos en Cloudflare: *Workers & Pages → sullairgo-star → Settings → Variables and Secrets*, tipo **Secret**. En el repo no va ninguna clave ni su hash.
 
-```bash
-npm run hash -- "NuevaContraseña"
-```
+| Secreto | Para qué |
+|---|---|
+| `CLAVE_PARA_ENTRAR` | contraseña de los testers |
+| `CLAVE_DE_ADMINISTRACION` | clave del link `/admin?clave=…` |
+| `FIRMA_DE_SESION` | firma las cookies; valor al azar, no hace falta conocerlo |
 
-Se pega el resultado en `PASSWORD_HASH` (y en `previews.vars`, para que las previews usen la misma) y se despliega. Al cambiarla se cierran todas las sesiones abiertas.
+Se cambian ahí mismo, con **Deploy**, sin tocar el código. Al cambiar una clave se cierran las sesiones abiertas con la anterior. Mientras falte alguna, nadie puede entrar por esa vía.
 
 ## Despliegue en Cloudflare
 
@@ -132,7 +133,7 @@ Se pega el resultado en `PASSWORD_HASH` (y en `previews.vars`, para que las prev
 
 El nombre del Worker en Cloudflare tiene que coincidir con `name` en `wrangler.jsonc`, o el build falla. La URL pública figura en la pestaña *Domains* del Worker.
 
-**Previews de las otras ramas.** Cada push a otra rama corre `npx wrangler preview` y deja una URL de preview (aparece en el PR). Las previews usan el bloque `previews` de `wrangler.jsonc`: la misma contraseña y clave de admin, pero una **base D1 aparte** (`sullairgo-star-preview`), así lo que se cargue o se borre en una preview no toca los comentarios ni las notas reales. Si se agrega una migración, aplicarla también a esa base:
+**Previews de las otras ramas.** Cada push a otra rama corre `npx wrangler preview` y deja una URL de preview (aparece en el PR). Las previews usan el bloque `previews` de `wrangler.jsonc`: una **base D1 aparte** (`sullairgo-star-preview`), así lo que se cargue o se borre en una preview no toca los comentarios ni las notas reales. Si se agrega una migración, aplicarla también a esa base:
 
 ```bash
 npx wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.jsonc
